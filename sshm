@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# sshm — Bitwarden SSH Manager
+set -uo pipefail
+
+SSHM_DIR="$(cd "$(dirname "$0")" && pwd)"
+
+source "$SSHM_DIR/config.sh"
+source "$SSHM_DIR/session.sh"
+source "$SSHM_DIR/data.sh"
+source "$SSHM_DIR/creds.sh"
+source "$SSHM_DIR/picker.sh"
+source "$SSHM_DIR/actions.sh"
+
+trap sshm_cleanup EXIT
+
+show_help() {
+    cat <<'EOF'
+sshm — Bitwarden SSH Manager
+
+Usage:
+  sshm                                     Interactive mode
+  sshm <name>                              Connect by server name
+
+Flags:
+  -f, --folder <name>                      Pick server from a folder
+  -t, --tunnel <local:host:remote>         SSH tunnel (local port forward)
+  -c, --command <cmd>                      Run a command on the server
+  -p, --copy-password                      Copy password to clipboard
+  -l, --list                               List all servers
+  -h, --help                               Show this help
+
+Examples:
+  sshm --folder AlReserve
+  sshm --folder AlReserve --tunnel 5432:localhost:5432
+  sshm --folder AlReserve --command "docker ps"
+  sshm --folder AlReserve --copy-password
+  sshm "App Server" --command "df -h"
+  sshm "App Server" --tunnel 3000:localhost:3000
+
+Setup:
+  1. paru -S bitwarden-cli sshpass jq gum
+  2. bw login
+  3. Add Login items in Bitwarden with these custom fields:
+     type = server    (required)
+     ip   = 1.2.3.4   (required)
+     port = 22         (optional)
+EOF
+}
+
+main() {
+    [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && { show_help; exit 0; }
+
+    local missing=()
+    for cmd in bw jq gum sshpass; do
+        command -v "$cmd" &>/dev/null || missing+=("$cmd")
+    done
+    [[ ${#missing[@]} -gt 0 ]] && { echo "Missing: ${missing[*]}. Install with: paru -S ${missing[*]}"; exit 1; }
+
+    # Parse args
+    local folder="" tunnel="" server="" remote_cmd="" mode="" copy_pass=false
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -l|--list)          mode="list"; shift ;;
+            -f|--folder)        folder="${2:-}"; [[ -z "$folder" ]] && { echo "Usage: sshm --folder <name>"; exit 1; }; shift 2 ;;
+            -t|--tunnel)        tunnel="${2:-}"; [[ -z "$tunnel" ]] && { echo "Usage: sshm --tunnel <local:host:remote>"; exit 1; }; shift 2 ;;
+            -c|--command)       remote_cmd="${2:-}"; [[ -z "$remote_cmd" ]] && { echo "Usage: sshm --command <cmd>"; exit 1; }; shift 2 ;;
+            -p|--copy-password) copy_pass=true; shift ;;
+            -*)                 echo "Unknown flag: $1. Run 'sshm --help'."; exit 1 ;;
+            *)                  server="$1"; shift ;;
+        esac
+    done
+
+    ensure_session
+    fetch_data
+
+    if [[ "$mode" == "list" ]]; then
+        do_list
+        exit 0
+    fi
+
+    local item
+    item=$(resolve_item "$folder" "$server")
+    [[ -z "$item" ]] && { echo "Could not resolve server."; exit 1; }
+
+    if [[ "$copy_pass" == true ]]; then
+        do_copy_pass "$item"
+    elif [[ -n "$remote_cmd" ]]; then
+        do_run_cmd "$item" "$remote_cmd"
+    else
+        do_connect "$item" "$tunnel"
+    fi
+}
+
+main "$@"
