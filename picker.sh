@@ -87,6 +87,37 @@ pick_server() {
     done
 }
 
+# Interactive tunnel preset picker (multi-select)
+pick_tunnels() {
+    if [[ ${#S_TUNNELS[@]} -eq 0 ]]; then
+        echo "No tunnel presets saved for '$S_NAME'." >&2
+        echo "Add tunnel.<name> custom fields in Bitwarden." >&2
+        exit 1
+    fi
+
+    local lines=()
+    local names=()
+    for tname in "${!S_TUNNELS[@]}"; do
+        lines+=("$tname  ${S_TUNNELS[$tname]}")
+        names+=("$tname")
+    done
+
+    local selected
+    selected=$(printf '%s\n' "${lines[@]}" | gum choose --no-limit --header "Select tunnels")
+    [[ -z "$selected" ]] && exit 0
+
+    while IFS= read -r line; do
+        local i=0
+        for entry in "${lines[@]}"; do
+            if [[ "$entry" == "$line" ]]; then
+                echo "${names[$i]}"
+                break
+            fi
+            ((i++))
+        done
+    done <<< "$selected"
+}
+
 # Resolve a server item from args (folder, server name, or interactive)
 resolve_item() {
     local folder="$1"

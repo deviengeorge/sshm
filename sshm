@@ -2,7 +2,7 @@
 # sshm — Bitwarden SSH Manager
 set -uo pipefail
 
-SSHM_DIR="$(cd "$(dirname "$0")" && pwd)"
+SSHM_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
 
 source "$SSHM_DIR/config.sh"
 source "$SSHM_DIR/session.sh"
@@ -23,27 +23,38 @@ Usage:
 
 Flags:
   -f, --folder <name>                      Pick server from a folder
-  -t, --tunnel <local:host:remote>         SSH tunnel (local port forward)
+  -t, --tunnel <spec>                      SSH tunnel (repeatable, see below)
   -c, --command <cmd>                      Run a command on the server
   -p, --copy-password                      Copy password to clipboard
   -l, --list                               List all servers
   -h, --help                               Show this help
 
+Tunnel specs (-t):
+  local:host:remote                        Ad-hoc port forward
+  <preset>                                 Name from tunnel.* Bitwarden fields
+  all                                      All saved presets
+  (no value)                               Interactive preset picker
+
 Examples:
   sshm --folder AlReserve
-  sshm --folder AlReserve --tunnel 5432:localhost:5432
+  sshm "App Server" -t 5432:localhost:5432          Ad-hoc tunnel
+  sshm "App Server" -t db                           Preset tunnel
+  sshm "App Server" -t db -t web                    Multiple tunnels
+  sshm "App Server" -t all                          All presets
+  sshm "App Server" -t                              Interactive picker
   sshm --folder AlReserve --command "docker ps"
   sshm --folder AlReserve --copy-password
   sshm "App Server" --command "df -h"
-  sshm "App Server" --tunnel 3000:localhost:3000
 
 Setup:
   1. paru -S bitwarden-cli sshpass jq gum
   2. bw login
   3. Add Login items in Bitwarden with these custom fields:
-     type = server    (required)
-     ip   = 1.2.3.4   (required)
-     port = 22         (optional)
+     type = server              (required)
+     ip   = 1.2.3.4             (required)
+     port = 22                   (optional)
+     tunnel.db = 5432:localhost:5432   (optional preset)
+     tunnel.web = 3000:localhost:3000  (optional preset)
 EOF
 }
 
@@ -57,13 +68,18 @@ main() {
     [[ ${#missing[@]} -gt 0 ]] && { echo "Missing: ${missing[*]}. Install with: paru -S ${missing[*]}"; exit 1; }
 
     # Parse args
-    local folder="" tunnel="" server="" remote_cmd="" mode="" copy_pass=false
+    local folder="" server="" remote_cmd="" mode="" copy_pass=false
+    local -a TUNNELS=()
     while [[ $# -gt 0 ]]; do
         case "$1" in
             -l|--list)          mode="list"; shift ;;
-            -f|--folder)        folder="${2:-}"; [[ -z "$folder" ]] && { echo "Usage: sshm --folder <name>"; exit 1; }; shift 2 ;;
-            -t|--tunnel)        tunnel="${2:-}"; [[ -z "$tunnel" ]] && { echo "Usage: sshm --tunnel <local:host:remote>"; exit 1; }; shift 2 ;;
-            -c|--command)       remote_cmd="${2:-}"; [[ -z "$remote_cmd" ]] && { echo "Usage: sshm --command <cmd>"; exit 1; }; shift 2 ;;
+            -f|--folder)        [[ -z "${2:-}" || "${2:-}" == -* ]] && { echo "Usage: sshm --folder <name>"; exit 1; }; folder="$2"; shift 2 ;;
+            -t|--tunnel)        if [[ -z "${2:-}" || "${2:-}" == -* ]]; then
+                                    TUNNELS+=("__interactive__"); shift
+                                else
+                                    TUNNELS+=("$2"); shift 2
+                                fi ;;
+            -c|--command)       [[ -z "${2:-}" || "${2:-}" == -* ]] && { echo "Usage: sshm --command <cmd>"; exit 1; }; remote_cmd="$2"; shift 2 ;;
             -p|--copy-password) copy_pass=true; shift ;;
             -*)                 echo "Unknown flag: $1. Run 'sshm --help'."; exit 1 ;;
             *)                  server="$1"; shift ;;
@@ -87,7 +103,7 @@ main() {
     elif [[ -n "$remote_cmd" ]]; then
         do_run_cmd "$item" "$remote_cmd"
     else
-        do_connect "$item" "$tunnel"
+        do_connect "$item" "${TUNNELS[@]+"${TUNNELS[@]}"}"
     fi
 }
 
